@@ -50,6 +50,38 @@ The answer will be displayed in the widget.
 | 1.0.2   | >=7.9.2 |
 | 1.0.1   | >=7.9.2 |
 
+### Publishing a release
+
+A push of a `MAJOR.MINOR.PATCH` tag builds the app and creates a GitHub Release
+with the JAR attached. The tagged commit must be in `main`'s history and the
+tag must match `version` in `gradle.properties`. The release workflow then
+publishes that JAR, its POM and Maven metadata to the public
+[`bouvet-apps/maven`](https://github.com/bouvet-apps/maven) repository.
+
+To publish an existing GitHub Release, run **Publish to public Maven
+repository** from the Actions tab and enter its version. The workflow must exist
+on the default branch before it can be run manually. It uses the release's JAR
+and generates metadata from the matching tagged source.
+
+The public JAR URL is:
+
+```
+https://github.com/bouvet-apps/maven/raw/main/com/github/bouvet-apps/app-text-improve/<version>/app-text-improve-<version>.jar
+```
+
+For automatic publishing, initialize `bouvet-apps/maven` with a `main` branch.
+Install a GitHub App on that repository with Contents read and write permission,
+and allow it to push to `main`. Configure `MAVEN_PUBLISHER_CLIENT_ID` as an
+Actions variable and `MAVEN_PUBLISHER_PRIVATE_KEY` as an Actions secret in this
+repository. Do not put the private key in source control.
+
+The workflow refuses to replace an existing version. Older releases can be
+published later; Maven metadata keeps the highest numeric version as latest.
+If another publication changes the Maven repository during a run, the push can
+fail; rerun the failed job so it checks out the latest state. If Maven
+publication fails after the GitHub Release is created, rerun the Maven job or
+run the Maven workflow manually for that version.
+
 
 ## Changelog
 ### Version 1.1.0

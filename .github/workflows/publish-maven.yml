@@ -1,0 +1,140 @@
+name: Publish to public Maven repository
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: GitHub Release version
+        required: true
+        type: string
+    secrets:
+      MAVEN_PUBLISHER_PRIVATE_KEY:
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: GitHub Release version
+        required: true
+        type: string
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Validate version
+        env:
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must use MAJOR.MINOR.PATCH."
+            exit 1
+          fi
+
+      - name: Check out workflow files
+        uses: actions/checkout@v6
+        with:
+          path: automation
+          persist-credentials: false
+
+      - name: Check out release source
+        uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.version }}
+          path: release-source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out public Maven repository
+        uses: actions/checkout@v6
+        with:
+          repository: bouvet-apps/maven
+          ref: main
+          path: maven-repository
+          persist-credentials: false
+
+      - name: Check release coordinates
+        id: coordinates
+        env:
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          if ! git -C release-source merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::The tagged commit must be in main's history."
+            exit 1
+          fi
+          properties=release-source/gradle.properties
+          version="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*//p' "$properties" | tr -d '\r')"
+          group="$(sed -n 's/^[[:space:]]*group[[:space:]]*=[[:space:]]*//p' "$properties" | tr -d '\r')"
+          artifact="$(sed -n 's/^[[:space:]]*projectName[[:space:]]*=[[:space:]]*//p' "$properties" | tr -d '\r')"
+          if [[ "$version" != "$RELEASE_TAG" || ! "$group" =~ ^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$ || "$artifact" != "app-text-improve" ]]; then
+            echo "::error::Release version or Maven coordinates do not match gradle.properties."
+            exit 1
+          fi
+          path="${group//.//}/$artifact"
+          if [[ -e "maven-repository/$path/$RELEASE_TAG" ]]; then
+            echo "::error::Version $RELEASE_TAG already exists in the public Maven repository."
+            exit 1
+          fi
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      - name: Download release JAR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          status="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')"
+          if [[ "$status" != "false" ]]; then
+            echo "::error::The GitHub Release must be published and not a prerelease."
+            exit 1
+          fi
+          mkdir -p release-source/build/libs
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "app-text-improve-$RELEASE_TAG.jar" --dir release-source/build/libs
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Generate Maven publication
+        env:
+          RELEASE_TAG: ${{ inputs.version }}
+          MAVEN_PATH: ${{ steps.coordinates.outputs.path }}
+          MAVEN_REPOSITORY: ${{ github.workspace }}/maven-repository
+        run: |
+          cd release-source
+          ./gradlew --init-script ../automation/.github/scripts/public-maven.init.gradle \
+            -Pcom.enonic.xp.app.production=true \
+            :publishMavenPublicationToPublicMavenRepository -x jar --console=plain
+          cd ..
+          test -s "maven-repository/$MAVEN_PATH/$RELEASE_TAG/app-text-improve-$RELEASE_TAG.jar"
+          test -s "maven-repository/$MAVEN_PATH/$RELEASE_TAG/app-text-improve-$RELEASE_TAG.pom"
+          test -s "maven-repository/$MAVEN_PATH/maven-metadata.xml"
+          python3 automation/.github/scripts/fix-maven-metadata.py \
+            "maven-repository/$MAVEN_PATH/maven-metadata.xml"
+
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.MAVEN_PUBLISHER_CLIENT_ID }}
+          private-key: ${{ secrets.MAVEN_PUBLISHER_PRIVATE_KEY }}
+          owner: bouvet-apps
+          repositories: maven
+          permission-contents: write
+
+      - name: Publish to public Maven repository
+        working-directory: maven-repository
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          MAVEN_PATH: ${{ steps.coordinates.outputs.path }}
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$MAVEN_PATH"
+          git commit -m "Publish app-text-improve $RELEASE_TAG"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main

@@ -1,4 +1,4 @@
-name: Publish to GitHub Packages
+name: Create GitHub Release
 
 on:
   push:
@@ -6,18 +6,16 @@ on:
       - '[0-9]*.[0-9]*.[0-9]*'
 
 jobs:
-  build-and-publish:
+  release:
     runs-on: ubuntu-latest
     environment: production
+    permissions:
+      contents: write
     steps:
-      - name: Publish triggered
-        env:
-            REF: ${{ github.ref }}
-        run: echo "Tag [${{ env.REF }}] pushed"
-
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify release
         shell: bash
@@ -38,13 +36,30 @@ jobs:
             exit 1
           fi
 
-      - name: Building and publishing app
-        uses: docker://enonic/enonic-ci:7.14                        # Update this when updating the xp version of the application
-        env:
-          ORG_GRADLE_PROJECT_bouvetGithubUser: ${{ secrets.BOUVET_GITHUB_USER }}
-          ORG_GRADLE_PROJECT_bouvetGithubToken: ${{ secrets.BOUVET_GITHUB_TOKEN }}
+      - name: Build app
+        uses: docker://enonic/enonic-ci:7.14  # Update this when updating the xp version of the application
         with:
           args: bash -c
             "chown root.root -R .
             && /setup_sandbox.sh
-            && enonic project gradle -Pcom.enonic.xp.app.production=true :publishMavenPublicationToGitHubPackagesRepository --console=plain"
+            && enonic project gradle -Pcom.enonic.xp.app.production=true :jar --console=plain"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            "build/libs/app-text-improve-$RELEASE_TAG.jar" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$RELEASE_TAG" --generate-notes
+
+  publish-maven:
+    needs: release
+    uses: ./.github/workflows/publish-maven.yml
+    permissions:
+      contents: read
+    with:
+      version: ${{ github.ref_name }}
+    secrets:
+      MAVEN_PUBLISHER_PRIVATE_KEY: ${{ secrets.MAVEN_PUBLISHER_PRIVATE_KEY }}

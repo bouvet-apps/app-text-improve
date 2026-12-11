@@ -1,0 +1,8 @@
+gradle.rootProject {
+    plugins.withId('maven-publish') {
+        publishing.repositories.maven {
+            name = 'PublicMaven'
+            url = uri(System.getenv('MAVEN_REPOSITORY'))
+        }
+    }
+}
